@@ -13,7 +13,7 @@ import { KidsCheckoutModal } from '../components/KidsCheckoutModal';
 import { KidsPagingModal } from '../components/KidsPagingModal';
 import { EventQrScannerModal } from '../components/EventQrScannerModal';
 import { WelcomeLoginScreenV1 as WelcomeLoginScreen } from '../v1/components/WelcomeLoginScreenV1';
-import { checkIsMasterOrAdmin } from '../utils/roles';
+import { checkIsMasterOrAdmin, getOperationalToolPermissions } from '../utils/roles';
 import { DigitalMemberCard } from '../components/DigitalMemberCard';
 
 const API_URL = import.meta.env.VITE_API_URL || 'https://566n5qz7te.execute-api.us-east-2.amazonaws.com';
@@ -834,15 +834,7 @@ export const Profile: React.FC<ProfileProps> = ({ onLoginSuccess, onContinueAsGu
             {/* Card Menu Operacional (Check-in Kids, Checkout, Portaria de Eventos) */}
             {(() => {
               const isAdminOrMaster = checkIsMasterOrAdmin(user?.email, memberProfile.role);
-              const userRole = (memberProfile.role || '').toUpperCase();
-              const isLeader = isAdminOrMaster || ['LEADER', 'LÍDER', 'EDUCADOR', 'VOLUNTÁRIO', 'VOLUNTEER', 'OBREIRO', 'STAFF'].includes(userRole);
-
-              // Admins e Master Admins SEMPRE possuem acesso total e irrestrito (todas as 4 ferramentas)
-              const permissions = isAdminOrMaster 
-                ? ['kids_checkin', 'kids_checkout', 'events_checkin', 'kids_calls']
-                : ((memberProfile.operational_permissions && memberProfile.operational_permissions.length > 0)
-                    ? memberProfile.operational_permissions
-                    : (isLeader ? ['kids_checkin', 'kids_checkout', 'events_checkin', 'kids_calls'] : []));
+              const permissions = getOperationalToolPermissions(memberProfile.role, memberProfile.operational_permissions);
 
               const hasAny = permissions.some(permission => permission.startsWith('kids_') ? isFeatureEnabled('kids.module_enabled') : permission === 'events_checkin' && isFeatureEnabled('events.module_enabled'));
               if (!hasAny) return null;
@@ -1256,16 +1248,7 @@ export const Profile: React.FC<ProfileProps> = ({ onLoginSuccess, onContinueAsGu
           maxHeight="82vh"
         >
           {(() => {
-            const isAdminOrMaster = checkIsMasterOrAdmin(user?.email, memberProfile.role);
-            const userRole = (memberProfile.role || '').toUpperCase();
-            const isLeader = isAdminOrMaster || ['LEADER', 'LÍDER', 'EDUCADOR', 'VOLUNTÁRIO', 'VOLUNTEER', 'OBREIRO', 'STAFF'].includes(userRole);
-
-            // Admins e Master Admins SEMPRE possuem acesso total e irrestrito (todas as 4 ferramentas)
-            const permissions = isAdminOrMaster 
-              ? ['kids_checkin', 'kids_checkout', 'events_checkin', 'kids_calls']
-              : ((memberProfile.operational_permissions && memberProfile.operational_permissions.length > 0)
-                  ? memberProfile.operational_permissions
-                  : (isLeader ? ['kids_checkin', 'kids_checkout', 'events_checkin', 'kids_calls'] : []));
+            const permissions = getOperationalToolPermissions(memberProfile.role, memberProfile.operational_permissions);
 
             const canKidsCheckin = isFeatureEnabled('kids.module_enabled') && permissions.includes('kids_checkin');
             const canKidsCheckout = isFeatureEnabled('kids.module_enabled') && permissions.includes('kids_checkout');

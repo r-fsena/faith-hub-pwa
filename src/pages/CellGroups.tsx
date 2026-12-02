@@ -4,6 +4,7 @@ import { useAuth } from '../context/AuthContext';
 import { useBranding } from '../context/BrandingContext';
 import { useTheme } from '../context/ThemeContext';
 import { useFeatureFlags } from '../context/FeatureFlagContext';
+import { canManageCell } from '../utils/roles';
 import { trackContentEngagement } from '../services/contentEngagement';
 import { getYoutubeEmbedUrl } from '../components/LivePlayerModal';
 import { 
@@ -622,12 +623,7 @@ export const CellGroups: React.FC = () => {
 
       // Se ainda não tiver grupo atribuído, verifica se o usuário é líder de alguma célula
       if (!assignedGroupId && cellsArray.length > 0) {
-        const ledCell = cellsArray.find(c => 
-          (c.leader_id && member?.id && c.leader_id === member.id) ||
-          (c.leader_name && user?.name && c.leader_name.toLowerCase() === user.name.toLowerCase()) ||
-          (c.leader && user?.name && c.leader.toLowerCase() === user.name.toLowerCase()) ||
-          (user?.email && user.email.toLowerCase() === 'rfsena@icloud.com')
-        );
+        const ledCell = cellsArray.find(c => !!member?.id && c.leader_id === member.id);
         if (ledCell) {
           assignedGroupId = ledCell.id;
           if (user?.email) {
@@ -655,14 +651,7 @@ export const CellGroups: React.FC = () => {
         setMyGroupId(matchedGroup.id);
         setViewMode('portal');
 
-        const roleUpper = userRole.toUpperCase();
-        const isLeader = Boolean(
-          (matchedGroup.leader_id && member?.id && matchedGroup.leader_id === member.id) ||
-          (matchedGroup.leader_name && user?.name && matchedGroup.leader_name.toLowerCase() === user.name.toLowerCase()) ||
-          (matchedGroup.leader && user?.name && matchedGroup.leader.toLowerCase() === user.name.toLowerCase()) ||
-          (user?.email && user.email.toLowerCase() === 'rfsena@icloud.com') ||
-          ['ADMIN', 'PASTOR', 'SUPERADMIN', 'LEADER', 'LÍDER', 'ADMINISTRADOR'].includes(roleUpper)
-        );
+        const isLeader = canManageCell(userRole, member?.id, matchedGroup.leader_id);
         setIsCellLeader(isLeader);
 
         // Carrega todos os dados específicos da célula em paralelo ultra-rápido
@@ -1036,13 +1025,7 @@ export const CellGroups: React.FC = () => {
     if (user?.email) {
       localStorage.setItem(`faithhub_my_cell_group_id_${user.email.toLowerCase()}`, cell.id);
     }
-    const isLeaderOfThisCell = Boolean(
-      (cell.leader_id && currentMember?.id && cell.leader_id === currentMember.id) ||
-      (cell.leader_name && user?.name && cell.leader_name.toLowerCase() === user.name.toLowerCase()) ||
-      (cell.leader && user?.name && cell.leader.toLowerCase() === user.name.toLowerCase()) ||
-      (user?.email && user.email.toLowerCase() === 'rfsena@icloud.com')
-    );
-    setIsCellLeader(isLeaderOfThisCell || ['ADMIN', 'PASTOR', 'SUPERADMIN', 'LEADER', 'LÍDER'].includes((currentMember?.role || '').toUpperCase()));
+    setIsCellLeader(canManageCell(currentMember?.role, currentMember?.id, cell.leader_id));
     setViewMode('portal');
     await loadGroupSpecifics(cell.id, cells);
   };
@@ -4604,12 +4587,7 @@ export const CellGroups: React.FC = () => {
             <div style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
               {filteredCells.map(cell => {
                 const isMyAssignedCell = myGroupId === cell.id || (currentMember?.cell_group_id === cell.id);
-                const isLeaderOfThisCell = Boolean(
-                  (cell.leader_id && currentMember?.id && cell.leader_id === currentMember.id) ||
-                  (cell.leader_name && user?.name && cell.leader_name.toLowerCase() === user.name.toLowerCase()) ||
-                  (cell.leader && user?.name && cell.leader.toLowerCase() === user.name.toLowerCase()) ||
-                  (user?.email && user.email.toLowerCase() === 'rfsena@icloud.com')
-                );
+                const isLeaderOfThisCell = canManageCell(currentMember?.role, currentMember?.id, cell.leader_id);
                 const isMemberOrLeader = isMyAssignedCell || isLeaderOfThisCell;
 
                 return (
@@ -4789,11 +4767,7 @@ export const CellGroups: React.FC = () => {
                 {/* Botões de Ação Principal */}
                 {(() => {
                   const isMyCell = myGroupId === selectedCellDetail.id || (currentMember?.cell_group_id === selectedCellDetail.id);
-                  const isLeader = Boolean(
-                    (selectedCellDetail.leader_id && currentMember?.id && selectedCellDetail.leader_id === currentMember.id) ||
-                    (selectedCellDetail.leader_name && user?.name && selectedCellDetail.leader_name.toLowerCase() === user.name.toLowerCase()) ||
-                    (user?.email && user.email.toLowerCase() === 'rfsena@icloud.com')
-                  );
+                  const isLeader = canManageCell(currentMember?.role, currentMember?.id, selectedCellDetail.leader_id);
                   const isPending = pendingGroupId === selectedCellDetail.id;
 
                   if (isMyCell || isLeader) {
@@ -4808,7 +4782,7 @@ export const CellGroups: React.FC = () => {
                           if (user?.email) {
                             localStorage.setItem(`faithhub_my_cell_group_id_${user.email.toLowerCase()}`, targetId);
                           }
-                          setIsCellLeader(isLeader || ['ADMIN', 'PASTOR', 'SUPERADMIN', 'LEADER', 'LÍDER'].includes((currentMember?.role || '').toUpperCase()));
+                          setIsCellLeader(isLeader);
                           setViewMode('portal');
                           await loadGroupSpecifics(targetId, cells);
                         }}
