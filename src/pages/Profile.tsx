@@ -63,9 +63,10 @@ export interface ProfileProps {
   onContinueAsGuest?: () => void;
   onLogout?: () => void;
   onOpenVolunteers?: () => void;
+  onOpenEventHistory?: () => void;
 }
 
-export const Profile: React.FC<ProfileProps> = ({ onLoginSuccess, onContinueAsGuest, onLogout, onOpenVolunteers }) => {
+export const Profile: React.FC<ProfileProps> = ({ onLoginSuccess, onContinueAsGuest, onLogout, onOpenVolunteers, onOpenEventHistory }) => {
  const {t,config,active}=usePwaExperience();
 
   const { user, isAuthenticated, signOut, checkAuth } = useAuth();
@@ -830,6 +831,16 @@ export const Profile: React.FC<ProfileProps> = ({ onLoginSuccess, onContinueAsGu
               </div>
             </div>
             )}
+
+            {onOpenEventHistory && <button
+              type="button"
+              onClick={onOpenEventHistory}
+              style={{ display: 'flex', alignItems: 'center', gap: 14, width: '100%', padding: 18, border: '1px solid var(--panel-border, #e2e8f0)', borderRadius: 'var(--exp-radius, 20px)', background: 'var(--exp-surface, #ffffff)', color: 'var(--exp-text, #0f172a)', textAlign: 'left', cursor: 'pointer' }}
+            >
+              <span aria-hidden="true" style={{ fontSize: '1.6rem' }}>🎟️</span>
+              <span style={{ flex: 1 }}><strong style={{ display: 'block', fontSize: '1rem' }}>Meus ingressos</strong><span style={{ display: 'block', marginTop: 4, fontSize: '0.8rem', color: 'var(--exp-muted, #64748b)' }}>Compras, ingressos e caravanas da sua conta.</span></span>
+              <span aria-hidden="true">→</span>
+            </button>}
 
             {/* Card Menu Operacional (Check-in Kids, Checkout, Portaria de Eventos) */}
             {(() => {

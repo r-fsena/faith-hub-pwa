@@ -72,10 +72,11 @@ export const EventTicketPassModal: React.FC<EventTicketPassModalProps> = ({
   }, [ticket, isOpen]);
 
   const current = activeTicket || ticket;
-  const qrData = current?.qrcode_token || current?.qr_code_data || current?.ticket_id || current?.id || '';
+  const qrData = current?.status === 'PAID' ? current.qrcode_token || current.qr_code_data || '' : '';
 
   // Gerar QR Code localmente e offline com alta resolução
   useEffect(() => {
+    setLocalQrDataUrl('');
     if (qrData) {
       QRCode.toDataURL(qrData, {
         width: 320,
@@ -95,13 +96,13 @@ export const EventTicketPassModal: React.FC<EventTicketPassModalProps> = ({
 
   if (!current) return null;
 
-  const shortCode = current.short_code || (current.ticket_id?.startsWith('FH-') ? current.ticket_id : `FH-${(current.ticket_id || '').slice(-6).toUpperCase()}`);
+  const shortCode = current.status === 'PAID' || current.status === 'USED' ? current.short_code || '' : '';
   const eventTitle = current.event_title || 'Evento Especial';
   const lotName = current.lot_name || current.batch_name || 'Lote Geral';
   const dateFormatted = current.date_formatted || current.event_date || 'Data no evento';
   const locationFormatted = current.event_location || current.location || 'Templo Principal';
   const isUsed = current.status === 'USED' || current.status === 'VALIDATED' || current.status === 'CHECKED_IN' || !!current.scanned_at;
-  const isPending = current.status === 'PENDING';
+  const isPending = current.status !== 'PAID' && !isUsed;
 
   const validationDetails = (() => {
     if (!current.scanned_at) {
@@ -588,7 +589,7 @@ export const EventTicketPassModal: React.FC<EventTicketPassModalProps> = ({
                 />
               ) : (
                 <div style={{ width: 175, height: 175, display: 'grid', placeItems: 'center', color: 'var(--exp-muted, #64748b)', fontSize: '0.75rem', textAlign: 'center' }}>
-                  QR Code indisponível. Utilize o código manual abaixo.
+                  {current.status === 'PAID' ? 'QR indisponível. Atualize seu ingresso.' : 'Entrada não liberada. Consulte o estado da inscrição.'}
                 </div>
               )}
 
@@ -605,7 +606,7 @@ export const EventTicketPassModal: React.FC<EventTicketPassModalProps> = ({
                 {shortCode}
               </div>
               <span style={{ fontSize: '0.66rem', color: 'var(--exp-muted, #64748b)', fontWeight: 600 }}>
-                Apresente este QR Code no credenciamento
+                {current.status === 'PAID' ? 'Apresente este QR Code no credenciamento' : 'O QR será exibido quando a entrada estiver liberada'}
               </span>
             </div>
           )}

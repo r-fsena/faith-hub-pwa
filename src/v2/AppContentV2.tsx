@@ -33,13 +33,14 @@ import { Profile } from '../pages/Profile';
 import { WelcomeLoginScreenV2 } from './components/WelcomeLoginScreenV2';
 import { Prayers } from '../pages/Prayers';
 import { Events } from '../pages/Events';
+import { EventPurchaseHistory } from '../components/EventPurchaseHistory';
 import { Bible } from '../pages/Bible';
 import { Giving } from '../pages/Giving';
 import { VolunteerSchedules } from '../pages/VolunteerSchedules';
 import { WelcomeVisitor } from '../pages/WelcomeVisitor';
 import { ErrorBoundary } from '../components/ErrorBoundary';
 
-type SubView = 'none' | 'prayers' | 'events' | 'bible' | 'giving' | 'volunteers' | 'welcome';
+type SubView = 'none' | 'prayers' | 'events' | 'event_history' | 'bible' | 'giving' | 'volunteers' | 'welcome';
 
 export const AppContentV2: React.FC = () => {
   const { branding } = useBranding();
@@ -63,7 +64,7 @@ export const AppContentV2: React.FC = () => {
   });
 
   const [subView, setSubView] = useState<SubView>(() => {
-    if (urlView && ['prayers', 'events', 'bible', 'giving', 'volunteers', 'welcome'].includes(urlView)) {
+    if (urlView && ['prayers', 'events', 'event_history', 'bible', 'giving', 'volunteers', 'welcome'].includes(urlView)) {
       return urlView;
     }
     return 'none';
@@ -71,7 +72,7 @@ export const AppContentV2: React.FC = () => {
 
   const [isLiveOpen, setIsLiveOpen] = useState(urlLive);
   const [showNotifications, setShowNotifications] = useState(false);
-  useUsageScreen(isLiveOpen ? 'home' : subView !== 'none' ? (subView === 'welcome' ? 'welcome' : subView) : activeTab, 'v2');
+  useUsageScreen(isLiveOpen ? 'home' : subView !== 'none' ? (subView === 'event_history' ? 'events' : subView === 'welcome' ? 'welcome' : subView) : activeTab, 'v2');
   const [unreadNotificationsCount, setUnreadNotificationsCount] = useState(0);
 
   // Fast-Tab State Retention: Guarda quais abas já foram visitadas para carregamento instantâneo em 0ms
@@ -171,6 +172,7 @@ export const AppContentV2: React.FC = () => {
     switch (view) {
       case 'prayers': return t('prayers.title','Mural de Oração');
       case 'events': return t('events.title','Eventos & Cursos');
+      case 'event_history': return 'Meus ingressos';
       case 'bible': return t('bible.title','Bíblia Sagrada');
       case 'giving': return t('giving.title','Contribuições & Dízimos');
       case 'volunteers': return t('volunteers.title','Escalas & Voluntariado');
@@ -179,7 +181,7 @@ export const AppContentV2: React.FC = () => {
     }
   };
 
-  useEffect(()=>{setScreen((subView !== 'none' ? (subView === 'welcome' ? 'welcome' : subView) : activeTab==='profile'&&!isAuthenticated?'welcome':activeTab) as any);},[activeTab,subView,setScreen,isAuthenticated]);
+  useEffect(()=>{setScreen((subView !== 'none' ? (subView === 'event_history' ? 'events' : subView === 'welcome' ? 'welcome' : subView) : activeTab==='profile'&&!isAuthenticated?'welcome':activeTab) as any);},[activeTab,subView,setScreen,isAuthenticated]);
 
   // Se o ambiente da congregação foi inativado pela administração
   if ((branding.status || '').toUpperCase() === 'INACTIVE') {
@@ -285,6 +287,15 @@ export const AppContentV2: React.FC = () => {
               )
             )}
 
+            {subView === 'event_history' && (
+              !isAuthenticated ? (
+                <AuthGate embedded featureName="Meus ingressos" featureDescription="Entre com a conta utilizada na compra para consultar seus pedidos e ingressos."
+                  onGoToLogin={() => handleTabChange('profile')} onGoToBible={() => setSubView('bible')} onBack={() => setSubView('none')} />
+              ) : (
+                <ExperienceScreen screen="events"><EventPurchaseHistory onBack={() => setSubView('none')} /></ExperienceScreen>
+              )
+            )}
+
             {subView === 'events' && (
               !isAuthenticated ? (
                 <AuthGate embedded
@@ -295,7 +306,7 @@ export const AppContentV2: React.FC = () => {
                   onBack={() => setSubView('none')}
                 />
               ) : (
-                <FeatureGate flag="events.module_enabled" fallback={<p>Este módulo não está disponível para esta igreja.</p>}>
+                <FeatureGate flag="events.module_enabled" fallback={<EventPurchaseHistory onBack={() => setSubView('none')} />}>
 <ExperienceScreen screen="events"><Events embedded onBack={() => setSubView('none')} /></ExperienceScreen>
 </FeatureGate>
               )
@@ -427,6 +438,7 @@ export const AppContentV2: React.FC = () => {
                   /></ExperienceScreen>
                 ) : (
                   <ExperienceScreen screen="profile"><Profile
+                    onOpenEventHistory={() => setSubView('event_history')}
                     onLoginSuccess={() => {
                       sessionStorage.removeItem('faithhub_guest_explored');
                       setActiveTab('home');

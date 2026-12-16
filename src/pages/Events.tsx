@@ -1,5 +1,5 @@
 import {usePwaExperience} from '../context/PwaExperienceContext';
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useMemo, useRef, useCallback } from 'react';
 import { fetchEvents, checkoutTicket, getAuthHeaders } from '../services/api';
 import { CreditCardForm } from '../components/CreditCardForm';
 import { EventTicketPassModal, type EventTicketData } from '../components/EventTicketPassModal';
@@ -8,6 +8,13 @@ import { useAuth } from '../context/AuthContext';
 import { useBranding } from '../context/BrandingContext';
 import { useFeatureFlags } from '../context/FeatureFlagContext';
 import { trackContentEngagement } from '../services/contentEngagement';
+import { EventCheckout, EventOrders } from '../event-commerce/EventCommerce';
+import { commerceClient } from '../event-commerce/client';
+import { actionTextColor } from '../event-commerce/types';
+import type { EventCaravan, EventOrder } from '../event-commerce/types';
+import { EventCaravanInvitationGate, EventCaravanOrganizer } from '../event-commerce/EventCaravans';
+import { eventCalendarDate, eventTextPalette } from '../event-commerce/presentation';
+import type { EventOffers } from '../event-commerce/types';
 
 const API_URL = import.meta.env.VITE_API_URL || 'https://566n5qz7te.execute-api.us-east-2.amazonaws.com';
 
@@ -31,6 +38,7 @@ interface ChurchEvent {
   type?: number;
   batches?: EventBatch[];
   campus_id?: string;
+  caravan_enabled?: boolean;
 }
 
 export const Events: React.FC<{ onBack?: () => void; embedded?: boolean }> = ({ onBack, embedded = false }) => {
@@ -51,9 +59,16 @@ export const Events: React.FC<{ onBack?: () => void; embedded?: boolean }> = ({ 
   });
   const [selectedCategory, setSelectedCategory] = useState<string>('ALL');
   const [myTickets, setMyTickets] = useState<EventTicketData[]>([]);
+  const [hasCommerceHistory, setHasCommerceHistory] = useState(false);
+  const [hasCaravanHistory, setHasCaravanHistory] = useState(false);
+  const [commerceTicketIds, setCommerceTicketIds] = useState<string[]>([]);
 
   // Modal de Inscrição
   const [selectedEvent, setSelectedEvent] = useState<ChurchEvent | null>(null);
+  const [commerceEvent, setCommerceEvent] = useState<ChurchEvent | null>(null);
+  const [commerceMode, setCommerceMode] = useState<'checkout' | 'organize'>('checkout');
+  const [eventIndividualCaravanEnabled, setEventIndividualCaravanEnabled] = useState(false);
+  const [commerceAccent, setCommerceAccent] = useState(branding.primary_color || '#0f766e');
   const [selectedBatch, setSelectedBatch] = useState<EventBatch | null>(null);
   const [attendeeName, setAttendeeName] = useState('');
   const [attendeeCpf, setAttendeeCpf] = useState('');
@@ -68,6 +83,63 @@ export const Events: React.FC<{ onBack?: () => void; embedded?: boolean }> = ({ 
 
   const orgId = branding.organization_id || 'org_default';
   const campusId = selectedCampus?.id || selectedCampus?.id;
+  const commerceEnabled = isFeatureEnabled('events.commerce_v2', false);
+  const caravanEnabled = isFeatureEnabled('events.caravan_sales', false);
+  const individualCaravanEnabled = commerceEnabled && isFeatureEnabled('events.caravan_individual_signup', false);
+  const commerceRequest = useMemo(() => commerceClient(orgId, campusId), [orgId, campusId]);
+  useEffect(() => {
+    setEventIndividualCaravanEnabled(false);
+    if (!commerceEvent?.caravan_enabled || !individualCaravanEnabled) return;
+    let active = true;
+    void commerceRequest<EventOffers>(`/events/${encodeURIComponent(commerceEvent.id)}/offers`).then(offers => { if (active) setEventIndividualCaravanEnabled(offers.caravan_individual_enabled === true); }).catch(() => {});
+    return () => { active = false; };
+  }, [commerceEvent?.id, commerceEvent?.caravan_enabled, individualCaravanEnabled, commerceRequest]);
+  const activeScope = `${orgId}:${campusId || ''}:${user?.userId || ''}`;
+  const scopeRef = useRef(activeScope);
+  scopeRef.current = activeScope;
+  useEffect(() => { if (commerceEnabled) setSelectedCategory(current => ['FREE', 'PAID'].includes(current) ? 'ALL' : current); }, [commerceEnabled]);
+  const onCommerceLoaded = useCallback((orders: EventOrder[]) => {
+    if (scopeRef.current !== activeScope) return;
+    setHasCommerceHistory(orders.length > 0);
+    setCommerceTicketIds(orders.flatMap(order => order.items || []).map(item => item.ticket?.id).filter((id): id is string => Boolean(id)));
+  }, [activeScope]);
+  const onCaravansLoaded = useCallback((groups: EventCaravan[]) => { if (scopeRef.current === activeScope) setHasCaravanHistory(groups.length > 0); }, [activeScope]);
+
+  useEffect(() => {
+    const update = () => setCommerceAccent(getComputedStyle(document.body).getPropertyValue('--accent-primary').trim() || branding.primary_color || '#0f766e');
+    update(); const observer = new MutationObserver(update);
+    observer.observe(document.documentElement, { attributes: true, attributeFilter: ['style', 'class'] });
+    observer.observe(document.body, { attributes: true, attributeFilter: ['style', 'class'] });
+    return () => observer.disconnect();
+  }, [branding.primary_color]);
+
+  useEffect(() => { setSelectedEvent(null); setCommerceEvent(null); setCommerceMode('checkout'); setSelectedTicketPass(null); setIsScannerOpen(false); setMyTickets([]); setHasCommerceHistory(false); setHasCaravanHistory(false); setCommerceTicketIds([]); }, [orgId, campusId, user?.userId]);
+  useEffect(() => {
+    if (!commerceEvent) return;
+    const previousFocus = document.activeElement as HTMLElement | null;
+    const previousOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+    const dialog = document.querySelector<HTMLElement>('[data-event-commerce-dialog]');
+    const focusable = () => Array.from(dialog?.querySelectorAll<HTMLElement>('button:not(:disabled),input:not(:disabled),select:not(:disabled),textarea:not(:disabled),a[href]') || []);
+    focusable()[0]?.focus();
+    const keydown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') { event.preventDefault(); setCommerceEvent(null); }
+      if (event.key === 'Tab') { const nodes = focusable(); const first = nodes[0], last = nodes[nodes.length - 1]; if (!first) return; if (event.shiftKey && document.activeElement === first) { event.preventDefault(); last.focus(); } else if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first.focus(); } }
+    };
+    document.addEventListener('keydown', keydown);
+    return () => { document.body.style.overflow = previousOverflow; document.removeEventListener('keydown', keydown); previousFocus?.focus(); };
+  }, [commerceEvent]);
+  useEffect(() => {
+    if (commerceEnabled || viewTab !== 'my_tickets' || !user?.userId) return;
+    let active = true;
+    // Existing purchases remain accessible after sales flags are disabled; older APIs can return 404.
+    void commerceRequest<EventOrder[] | { orders: EventOrder[] }>('/event-orders/me').then(result => {
+      const list = Array.isArray(result) ? result : result.orders;
+      if (active && Array.isArray(list)) onCommerceLoaded(list);
+    }).catch(() => {});
+    void commerceRequest<EventCaravan[]>('/event-caravans/me').then(groups => { if (active && Array.isArray(groups)) onCaravansLoaded(groups); }).catch(() => {});
+    return () => { active = false; };
+  }, [commerceEnabled, viewTab, user?.userId, commerceRequest, onCommerceLoaded, onCaravansLoaded]);
 
   const trackEvent = (eventId: string, eventType: 'OPENED' | 'CTA_CLICKED') => {
     if (isFeatureEnabled('content.analytics_dashboard', false)) {
@@ -88,14 +160,16 @@ export const Events: React.FC<{ onBack?: () => void; embedded?: boolean }> = ({ 
   }, [viewTab]);
 
   const loadEventsFromBackend = async () => {
+    const requestScope = activeScope;
+    if (requestScope !== scopeRef.current) return;
     setLoading(true);
     try {
       const data = await fetchEvents(orgId, campusId);
+      if (requestScope !== scopeRef.current) return;
       if (Array.isArray(data)) {
         const mapped: ChurchEvent[] = data.map((ev: any) => {
-          const startDate = ev.start_date ? new Date(ev.start_date) : null;
-          const dateFormatted = ev.date_formatted || (startDate ? startDate.toLocaleDateString('pt-BR', { day: '2-digit', month: 'short' }).toUpperCase() : 'Em breve');
-          const timeFormatted = ev.time || (startDate ? startDate.toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' }) : '19:30');
+          const dateFormatted = ev.date_formatted || (ev.start_date ? eventCalendarDate(ev.start_date, { day: '2-digit', month: 'short' }).toUpperCase() : 'Em breve');
+          const timeFormatted = typeof ev.time === 'string' ? ev.time : '';
           const numPrice = Number(ev.price) || 0;
           const coverUrl = ev.cover_url || ev.image_url || 'https://images.unsplash.com/photo-1511671782779-c97d3d27a1d4?q=80&w=800';
           const category = ev.category || (Number(ev.type) === 1 ? 'Cursos & Trilhas' : 'Conferência / Culto');
@@ -112,6 +186,7 @@ export const Events: React.FC<{ onBack?: () => void; embedded?: boolean }> = ({ 
             price: numPrice,
             cover_url: coverUrl,
             campus_id: ev.campus_id,
+            caravan_enabled: ev.caravan_enabled === true || Number(ev.caravan_enabled) === 1,
             batches: Array.isArray(ev.batches) && ev.batches.length > 0 ? ev.batches : (
               Array.isArray(ev.lots) && ev.lots.length > 0 ? ev.lots.map((l: any) => ({
                 id: l.id,
@@ -129,13 +204,17 @@ export const Events: React.FC<{ onBack?: () => void; embedded?: boolean }> = ({ 
     } catch (e) {
       console.error('Erro ao carregar eventos:', e);
     } finally {
-      setLoading(false);
+      if (requestScope === scopeRef.current) setLoading(false);
     }
   };
 
   const loadMyTickets = async () => {
+    const requestScope = activeScope;
+    if (requestScope !== scopeRef.current) return;
+    if (!user?.userId) { setMyTickets([]); return; }
     // 1. Tenta carregar do cache local primeiro
-    const saved = localStorage.getItem('faithhub_my_tickets');
+    const cacheKey = `faithhub_my_tickets:${orgId}:${user?.userId || 'anonymous'}`;
+    const saved = localStorage.getItem(cacheKey);
     let localTickets: EventTicketData[] = [];
     if (saved) {
       try {
@@ -146,33 +225,27 @@ export const Events: React.FC<{ onBack?: () => void; embedded?: boolean }> = ({ 
 
     // 2. Se autenticado ou com tickets no histórico, busca da API AWS RDS
     const userId = user?.userId || '';
-    const phone = localStorage.getItem('faithhub_user_phone') || '';
-    const email = user?.email || localStorage.getItem('faithhub_user_email') || '';
-    const ticketIds = localTickets.map(t => t.id || t.ticket_id).filter(Boolean);
-
-    if (userId || phone || email || ticketIds.length > 0) {
+    if (userId) {
       try {
         const queryParams = new URLSearchParams();
-        if (userId) queryParams.set('user_id', userId);
-        if (phone) queryParams.set('phone', phone);
-        if (email) queryParams.set('email', email);
-        if (ticketIds.length > 0) queryParams.set('ticket_ids', ticketIds.slice(0, 50).join(','));
+        queryParams.set('organization_id', orgId);
+        if (campusId && campusId !== 'all') queryParams.set('campus_id', campusId);
 
         const headers = await getAuthHeaders();
         const res = await fetch(`${API_URL}/tickets/me?${queryParams.toString()}`, { headers });
         if (res.ok) {
           const json = await res.json();
+          if (requestScope !== scopeRef.current) return;
           const apiTickets: EventTicketData[] = (json.data || []).map((t: any) => {
-            const startDate = t.event_date ? new Date(t.event_date) : null;
-            const dateFormatted = startDate ? startDate.toLocaleDateString('pt-BR', { day: '2-digit', month: 'short' }).toUpperCase() : 'Data no evento';
+            const dateFormatted = t.event_date ? eventCalendarDate(t.event_date, { day: '2-digit', month: 'short' }).toUpperCase() : 'Data no evento';
 
             return {
               id: t.id,
               ticket_id: t.id,
-              short_code: t.short_code || `FH-${(t.id || '').slice(-6).toUpperCase()}`,
+              short_code: t.short_code,
               qrcode_token: t.qrcode_token,
               qr_code_data: t.qrcode_token,
-              status: t.status || 'PAID',
+              status: t.status || 'PENDING',
               event_title: t.event_title || 'Evento Especial',
               event_date: t.event_date,
               date_formatted: dateFormatted,
@@ -192,10 +265,8 @@ export const Events: React.FC<{ onBack?: () => void; embedded?: boolean }> = ({ 
             };
           });
 
-          if (apiTickets.length > 0) {
-            setMyTickets(apiTickets);
-            localStorage.setItem('faithhub_my_tickets', JSON.stringify(apiTickets));
-          }
+          setMyTickets(apiTickets);
+          localStorage.setItem(cacheKey, JSON.stringify(apiTickets));
         }
       } catch (err) {
         console.log("Erro ao buscar ingressos da API:", err);
@@ -206,6 +277,7 @@ export const Events: React.FC<{ onBack?: () => void; embedded?: boolean }> = ({ 
   const handleOpenSignup = (ev: ChurchEvent) => {
     trackEvent(ev.id, 'OPENED');
     trackEvent(ev.id, 'CTA_CLICKED');
+    if (commerceEnabled) { setCommerceMode('checkout'); setCommerceEvent(ev); return; }
     setSelectedEvent(ev);
     const initialBatch = ev.batches && ev.batches.length > 0 ? ev.batches[0] : { id: 'b1', name: 'Geral', price: ev.price, available: true };
     setSelectedBatch(initialBatch);
@@ -224,16 +296,16 @@ export const Events: React.FC<{ onBack?: () => void; embedded?: boolean }> = ({ 
       return;
     }
 
+    const requestScope = activeScope;
     setIsSubmitting(true);
     try {
-      const uId = user?.userId || localStorage.getItem('faithhub_user_id') || `anon_${Date.now()}`;
       const uEmail = user?.email || localStorage.getItem('faithhub_user_email') || '';
 
       const checkoutRes = await checkoutTicket({
         event_id: selectedEvent.id,
+        organization_id: orgId,
         lot_id: selectedBatch?.id,
         batch_id: selectedBatch?.id,
-        user_id: uId,
         attendee_name: attendeeName.trim(),
         attendee_cpf: attendeeCpf.trim() || undefined,
         attendee_whatsapp: attendeePhone.trim(),
@@ -241,13 +313,14 @@ export const Events: React.FC<{ onBack?: () => void; embedded?: boolean }> = ({ 
         dietary_notes: dietaryNotes.trim() || undefined,
         payment_method: paymentMethod === 'FREE' ? 'PIX' : paymentMethod
       });
+      if (requestScope !== scopeRef.current) return;
 
       const newTicket: EventTicketData = {
         id: checkoutRes.ticket_id,
-        ticket_id: checkoutRes?.ticket_id || `TCK-${Date.now().toString().slice(-6)}`,
+        ticket_id: checkoutRes.ticket_id,
         short_code: checkoutRes.short_code,
         qrcode_token: checkoutRes.qrcode_token,
-        qr_code_data: checkoutRes?.qrcode_token || checkoutRes?.qr_code_data || `TICKET_${selectedEvent.id}_${attendeePhone}`,
+        qr_code_data: checkoutRes.qrcode_token || checkoutRes.qr_code_data,
         status: checkoutRes.status,
         event_title: selectedEvent.title,
         date_formatted: selectedEvent.date_formatted,
@@ -262,7 +335,7 @@ export const Events: React.FC<{ onBack?: () => void; embedded?: boolean }> = ({ 
 
       const updated = [newTicket, ...myTickets.filter(t => t.id !== newTicket.id)];
       setMyTickets(updated);
-      localStorage.setItem('faithhub_my_tickets', JSON.stringify(updated));
+      localStorage.setItem(`faithhub_my_tickets:${orgId}:${user?.userId || 'anonymous'}`, JSON.stringify(updated));
 
       setSelectedEvent(null);
       setViewTab('my_tickets');
@@ -287,9 +360,10 @@ export const Events: React.FC<{ onBack?: () => void; embedded?: boolean }> = ({ 
     if (selectedCategory === 'PAID') return ev.price > 0;
     return true;
   });
+  const visibleTickets = myTickets.filter(ticket => !commerceTicketIds.includes(ticket.id || ticket.ticket_id || ''));
 
   return (
-    <div className="pwa-content animate-fade-in" style={{ gap: '16px', paddingBottom: '90px' }}>
+    <div className="pwa-content animate-fade-in" style={{ gap: '16px', paddingBottom: '90px', '--ec-primary': commerceAccent, '--ec-on-primary': actionTextColor(commerceAccent), '--ec-ink-accent': eventTextPalette('#edf4f5', commerceAccent).accent } as React.CSSProperties}>
       
       {/* Header com Switch entre Eventos, Meus Passaportes e Scanner */}
       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', flexWrap: 'wrap', gap: '10px' }}>
@@ -360,7 +434,7 @@ export const Events: React.FC<{ onBack?: () => void; embedded?: boolean }> = ({ 
             { id: 'COURSES', label: '🎓 Cursos & Trilhas', icon: '🎓' },
             { id: 'FREE', label: '💚 Gratuitos', icon: '💚' },
             { id: 'PAID', label: '🎟️ Ingressos Pagos', icon: '🎟️' },
-          ].map(tab => (
+          ].filter(tab => !commerceEnabled || !['FREE', 'PAID'].includes(tab.id)).map(tab => (
             <button
               key={tab.id}
               type="button"
@@ -434,15 +508,15 @@ export const Events: React.FC<{ onBack?: () => void; embedded?: boolean }> = ({ 
 
                   <div style={{ position: 'absolute', bottom: '10px', right: '10px' }}>
                     <span style={{
-                      background: ev.price === 0 ? '#059669' : '#ffffff',
-                      color: ev.price === 0 ? '#ffffff' : '#0f172a',
+                      background: commerceEnabled ? '#ffffff' : ev.price === 0 ? '#059669' : '#ffffff',
+                      color: commerceEnabled ? '#0f172a' : ev.price === 0 ? '#ffffff' : '#0f172a',
                       padding: '4px 12px',
                       borderRadius: '999px',
                       fontSize: '0.74rem',
                       fontWeight: 900,
                       boxShadow: '0 4px 10px rgba(0,0,0,0.2)'
                     }}>
-                      {ev.price === 0 ? 'GRATUITO' : `R$ ${ev.price.toFixed(2).replace('.', ',')}`}
+                      {commerceEnabled ? 'INGRESSOS' : ev.price === 0 ? 'GRATUITO' : `R$ ${ev.price.toFixed(2).replace('.', ',')}`}
                     </span>
                   </div>
                 </div>
@@ -451,7 +525,7 @@ export const Events: React.FC<{ onBack?: () => void; embedded?: boolean }> = ({ 
                 <div style={{ padding: '16px', display: 'flex', flexDirection: 'column', gap: '10px', flex: 1 }}>
                   <div>
                     <span style={{ fontSize: '0.74rem', fontWeight: 800, color: 'var(--accent-primary)' }}>
-                      🗓️ {ev.date_formatted} • {ev.time}
+                      🗓️ {ev.date_formatted}{ev.time ? ` • ${ev.time}` : ''}
                     </span>
                     <h3 style={{ fontSize: '1.15rem', fontWeight: 900, color: 'var(--text-main)', margin: '2px 0 0 0', lineHeight: 1.3 }}>
                       {ev.title}
@@ -469,7 +543,7 @@ export const Events: React.FC<{ onBack?: () => void; embedded?: boolean }> = ({ 
                     <div>
                       <span style={{ fontSize: '0.68rem', color: 'var(--text-muted)', display: 'block' }}>Vagas</span>
                       <span style={{ fontSize: '0.82rem', fontWeight: 800, color: '#059669' }}>
-                        Inscrições Abertas
+                        {commerceEnabled ? 'Consulte vagas e lotes' : 'Inscrições Abertas'}
                       </span>
                     </div>
 
@@ -479,7 +553,7 @@ export const Events: React.FC<{ onBack?: () => void; embedded?: boolean }> = ({ 
                       style={{ width: 'auto', padding: '10px 18px', fontSize: '0.80rem' }}
                       onClick={() => handleOpenSignup(ev)}
                     >
-                      {ev.price === 0 ? 'Inscrever-se Grátis →' : 'Garantir Ingresso →'}
+                      {commerceEnabled ? 'Ver ingressos →' : ev.price === 0 ? 'Inscrever-se Grátis →' : 'Garantir Ingresso →'}
                     </button>
                   </div>
                 </div>
@@ -492,7 +566,8 @@ export const Events: React.FC<{ onBack?: () => void; embedded?: boolean }> = ({ 
             MODO 2: MEUS PASSAPORTES / CARTEIRA DIGITAL
             ======================================================== */
         <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(min(100%, 340px), 1fr))', gap: '14px' }}>
-          {myTickets.length === 0 ? (
+          {(commerceEnabled || hasCommerceHistory || hasCaravanHistory) && user && <div className="ec-journey-surface" style={{ gridColumn: '1 / -1', padding: 18, borderRadius: 16 }}><EventOrders key={activeScope} request={commerceRequest} onLoaded={onCommerceLoaded} onCaravansLoaded={onCaravansLoaded} canIndividualCaravan={individualCaravanEnabled} /></div>}
+          {visibleTickets.length === 0 && !commerceEnabled && !hasCommerceHistory && !hasCaravanHistory ? (
             <div style={{ textAlign: 'center', padding: '50px 20px', background: 'var(--exp-surface, #ffffff)', borderRadius: 'var(--exp-radius, 20px)', border: '1px solid var(--panel-border)', width: '100%' }}>
               <div style={{ fontSize: '2.4rem', marginBottom: '8px' }}>🎟️</div>
               <h3 style={{ fontSize: '1.05rem', fontWeight: 900, color: 'var(--text-main)', margin: '0 0 4px 0' }}>
@@ -511,10 +586,10 @@ export const Events: React.FC<{ onBack?: () => void; embedded?: boolean }> = ({ 
               </button>
             </div>
           ) : (
-            myTickets.map(tck => {
+            visibleTickets.map(tck => {
               const isUsed = tck.status === 'USED' || tck.status === 'VALIDATED' || tck.status === 'CHECKED_IN' || !!tck.scanned_at;
               const isPending = tck.status === 'PENDING';
-              const shortCode = tck.short_code || `FH-${(tck.id || tck.ticket_id || '').slice(-6).toUpperCase()}`;
+              const shortCode = tck.short_code || '';
 
               const validationText = tck.scanned_at ? (() => {
                 try {
@@ -626,6 +701,15 @@ export const Events: React.FC<{ onBack?: () => void; embedded?: boolean }> = ({ 
       {/* ========================================================
           MODAL DE INSCRIÇÃO / CHECKOUT
           ======================================================== */}
+      {commerceEvent && (
+        <div className="drawer-overlay" onClick={() => setCommerceEvent(null)}>
+          <section className="drawer-container ec-journey-surface" data-event-commerce-dialog role="dialog" aria-modal="true" aria-label={`Inscrição em ${commerceEvent.title}`} onClick={e => e.stopPropagation()} style={{ maxHeight: '90dvh', overflowY: 'auto', padding: 24, background: '#fff', color: '#172b38' }}>
+            <div className="ec-row" style={{ marginBottom: 20 }}><h3 style={{ margin: 0 }}>{commerceEvent.title}</h3><button type="button" className="btn-pwa-secondary" onClick={() => setCommerceEvent(null)} aria-label="Fechar inscrição">Fechar</button></div>
+            {(eventIndividualCaravanEnabled || commerceMode === 'organize') && <div className="ec-tabs" role="group" aria-label="Participação no evento"><button type="button" aria-pressed={commerceMode === 'checkout'} onClick={() => setCommerceMode('checkout')}>Comprar ingresso</button><button type="button" aria-pressed={commerceMode === 'organize'} onClick={() => setCommerceMode('organize')}>Organizar caravana</button></div>}
+            {user ? commerceMode === 'organize' ? <EventCaravanOrganizer organizationId={orgId} eventId={commerceEvent.id} request={commerceRequest} enabled={eventIndividualCaravanEnabled} /> : <EventCaravanInvitationGate organizationId={orgId} eventId={commerceEvent.id} request={commerceRequest} allowManual={eventIndividualCaravanEnabled} buyerId={user.userId}>{invitation => <EventCheckout key={`${orgId}:${commerceEvent.id}:${user.userId}:${invitation?.token || ''}`} organizationId={orgId} eventId={commerceEvent.id} request={commerceRequest} canCaravan={caravanEnabled && commerceEvent.caravan_enabled === true} buyerId={user.userId} buyerName={user.name} buyerEmail={user.email} invitation={invitation} onCompleted={() => void loadMyTickets()} />}</EventCaravanInvitationGate> : <p>Entre com sua conta para realizar a inscrição.</p>}
+          </section>
+        </div>
+      )}
       {selectedEvent && (
         <div className="drawer-overlay" onClick={() => setSelectedEvent(null)}>
           <div className="drawer-container" onClick={e => e.stopPropagation()}>
