@@ -14,6 +14,7 @@ export interface EventOffers {
   caravan_individual_enabled?: boolean;
   can_checkout: boolean;
   payment_methods: string[];
+  buyer_document_required?: boolean;
   caravan_rules?: { min_size: number; max_size: number; discount_percent?: number; discount_bps?: number };
   buyer_limit?: number;
   max_quantity?: number;

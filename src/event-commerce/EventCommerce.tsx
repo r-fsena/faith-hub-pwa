@@ -4,6 +4,7 @@ import QRCode from 'qrcode';
 import { CommerceError, money, participantTotal, statusLabel } from './types';
 import type { CommerceRequest, EventCaravan, EventCaravanInvitation, EventOffer, EventOffers, EventOrder, EventOrderItem, EventParticipant } from './types';
 import { EventCaravanPanel } from './EventCaravans';
+import { buyerCpfDigits, formatBuyerCpf, validBuyerCpf } from './buyerCpf';
 import './event-commerce.css';
 
 const pending = (order: EventOrder) => ['PENDING', 'RESERVED', 'PAYMENT_PENDING', 'PAYMENT_CREATING', 'PAYMENT_PROCESSING', 'PAYMENT_SETUP', 'AWAITING_PAYMENT', 'PAYMENT_RECONCILING'].includes(order.status);
@@ -95,7 +96,11 @@ interface CheckoutProps {
   initialLotId?: string;
   invitation?: EventCaravanInvitation | null;
 }
-export function EventCheckout({ organizationId, eventId, request, canCaravan, buyerId, buyerName = '', buyerEmail = '', onCompleted, initialLotId = '', invitation = null }: CheckoutProps) {
+export function EventCheckout(props: CheckoutProps) {
+  return <EventCheckoutForm key={`${props.organizationId}:${props.eventId}:${props.buyerId}:${props.invitation?.token || ''}`} {...props} />;
+}
+
+function EventCheckoutForm({ organizationId, eventId, request, canCaravan, buyerId, buyerName = '', buyerEmail = '', onCompleted, initialLotId = '', invitation = null }: CheckoutProps) {
   const [offers, setOffers] = useState<EventOffers | null>(null), [lotId, setLotId] = useState(initialLotId), [loading, setLoading] = useState(true), [error, setError] = useState(''), [notice, setNotice] = useState('');
   const [caravan, setCaravan] = useState(false), [caravanName, setCaravanName] = useState(''), [origin, setOrigin] = useState(''), [alsoAttending, setAlsoAttending] = useState(false);
   const [caravans, setCaravans] = useState<EventCaravan[]>([]), [caravanId, setCaravanId] = useState('');
@@ -112,6 +117,7 @@ export function EventCheckout({ organizationId, eventId, request, canCaravan, bu
   const selected = offers?.offers.find(offer => offer.lot_id === lotId) || (uncertain ? intent.current?.offer : undefined);
   const minSize = Math.max(2, offers?.caravan_rules?.min_size || 2), maxSize = Math.min(100, offers?.caravan_rules?.max_size || offers?.max_quantity || 100);
   const total = uncertain && intent.current ? intent.current.total : selected ? participantTotal(selected, participants.length, caravan, offers?.caravan_rules) : 0;
+  const buyerDocumentRequired = total > 0 && offers?.buyer_document_required === true;
   const refreshOffers = useCallback(async (showNotice = false) => {
     const current = await request<EventOffers>(`/events/${encodeURIComponent(eventId)}/offers`);
     setOffers(current); setLotId(id => current.offers.some(item => item.lot_id === id) ? id : current.offers[0]?.lot_id || '');
@@ -171,13 +177,16 @@ export function EventCheckout({ organizationId, eventId, request, canCaravan, bu
   const submit = async (event: FormEvent) => {
     event.preventDefault(); if ((!selected && !intent.current) || busy) return;
     if (!intent.current && !reviewed) return;
+    if (!intent.current && buyerDocumentRequired && !validBuyerCpf(buyerCpf)) {
+      setError('Informe um CPF válido do comprador para emitir o pagamento.'); return;
+    }
     setBusy(true); setError(''); setNotice('');
     if (!intent.current) {
       const key = crypto.randomUUID();
       intent.current = { key, offer: selected!, total, body: { organization_id: organizationId, event_id: eventId, lot_id: selected!.lot_id, offer_version: selected!.offer_version,
         participants: participants.map(p => ({ name: p.name.trim(), ...(p.email?.trim() ? { email: p.email.trim() } : {}) })),
         ...(invited && invitation ? { caravan_invite_token: invitation.token, share_name_with_coordinator: shareName } : caravan ? { caravan: { ...(caravanId ? { id: caravanId } : {}), name: caravanName.trim(), origin: origin.trim() } } : {}),
-        buyer: { name: buyerName, cpf: buyerCpf.replace(/\D/g, ''), phone: buyerPhone.replace(/\D/g, '') }, idempotency_key: key } };
+        buyer: { name: buyerName, ...(buyerDocumentRequired ? { cpf: buyerCpfDigits(buyerCpf) } : {}), phone: buyerPhone.replace(/\D/g, '') }, idempotency_key: key } };
       try { sessionStorage.setItem(pendingKey, JSON.stringify(intent.current)); } catch { /* The in-memory intention still protects immediate retries. */ }
     }
     try {
@@ -209,7 +218,7 @@ export function EventCheckout({ organizationId, eventId, request, canCaravan, bu
       {caravan && <div className="ec-card">{caravans.length > 0 && <label>Caravana<select value={caravanId} onChange={e => { const id = e.target.value, group = caravans.find(group => group.id === id); setCaravanId(id); setCaravanName(group?.name || ''); setOrigin(group?.origin || ''); setReviewed(false); }}><option value="">Criar nova caravana</option>{caravans.map(group => <option key={group.id} value={group.id}>{group.name}</option>)}</select></label>}<label>Nome da caravana<input value={caravanName} onChange={e => { setCaravanName(e.target.value); setReviewed(false); }} maxLength={100} required readOnly={Boolean(caravanId)} /></label><label>Cidade ou origem (opcional)<input value={origin} onChange={e => setOrigin(e.target.value)} maxLength={120} readOnly={Boolean(caravanId)} /></label><label>Quantidade de participantes<input type="number" value={quantityText} min={minSize} max={maxSize} onChange={e => { setQuantityText(e.target.value); const n = Number(e.target.value); if (Number.isInteger(n) && n >= minSize && n <= maxSize) changeQuantity(n); }} onBlur={() => changeQuantity(Number(quantityText))} required /></label><label className="ec-check"><input type="checkbox" checked={alsoAttending} onChange={e => { setAlsoAttending(e.target.checked); setParticipants(list => list.map((p, i) => i === 0 ? e.target.checked ? { name: buyerName, email: buyerEmail } : { name: '' } : p)); setReviewed(false); }} />Também vou participar</label><p className="ec-muted">Você é o responsável pela compra. Cada participante recebe um ingresso; não é necessário criar conta para todos.</p>{caravanId && <p>Este pedido será acrescentado à caravana. As condições dos pedidos anteriores permanecem preservadas.</p>}</div>}
       <div className="ec-participants">{participants.map((participant, index) => <div className="ec-card" key={index}><h4>{caravan ? `Participante ${index + 1}` : 'Participante'}</h4><label>{invited ? 'Seu nome completo no ingresso' : 'Nome completo'}<input autoComplete={caravan ? 'off' : 'name'} value={participant.name} onChange={e => updateParticipant(index, 'name', e.target.value)} maxLength={160} required /></label><label>{invited ? 'E-mail verificado da sua conta' : 'E-mail do participante (opcional)'}<input type="email" value={participant.email || ''} onChange={e => updateParticipant(index, 'email', e.target.value)} maxLength={254} readOnly={invited} /></label></div>)}</div>
       {invited && <div className="ec-card"><label className="ec-check"><input type="checkbox" checked={shareName} onChange={event => { setShareName(event.target.checked); setReviewed(false); }} />Compartilhar meu nome do ingresso com o responsável pela caravana</label><p className="ec-muted">Esta escolha é opcional. Ao autorizar, o responsável verá seu nome, a situação da inscrição e a entrada no evento. Contatos, valores e QR continuam privados.</p></div>}
-      {total > 0 && <div className="ec-card"><h4>Sobre o pagamento</h4><p>A igreja é a organizadora do evento. O Faith Hubs intermedeia o recebimento da compra.</p></div>}
+      {total > 0 && <div className="ec-card"><h4>Sobre o pagamento</h4><p>A igreja é a organizadora do evento. O Faith Hubs intermedeia o recebimento da compra.</p>{buyerDocumentRequired && <><label>CPF do comprador<input inputMode="numeric" autoComplete="off" value={formatBuyerCpf(buyerCpf)} onChange={event => { setBuyerCpf(buyerCpfDigits(event.target.value)); setReviewed(false); setError(''); }} maxLength={14} required /></label><p className="ec-muted">Usado para identificar o pagamento. Não é necessário informar o CPF dos participantes. O CPF não é salvo no rascunho.</p></>}</div>}
       <div className="ec-summary"><div className="ec-row"><span>{participants.length} {participants.length === 1 ? 'ingresso' : 'ingressos'} × {money(selected?.price_cents || 0)}</span><strong>{total === 0 ? 'Gratuito' : money(total)}</strong></div>{selected && total < selected.price_cents * participants.length && <p>Benefício de grupo aplicado: {money(selected.price_cents * participants.length - total)}.</p>}<p>{selected?.name} · {invited && invitation ? invitation.caravan.name : caravan ? caravanName || 'Sua caravana' : 'Compra individual'}</p></div>
       <label className="ec-check"><input type="checkbox" checked={reviewed} onChange={e => setReviewed(e.target.checked)} required />Conferi participantes, lote e valor total.</label>
       <div className="ec-row"><button type="button" className="ec-secondary" onClick={saveDraft}>Salvar rascunho</button>{hasDraft && <button type="button" className="ec-text-button" onClick={restoreDraft}>Recuperar rascunho</button>}</div>
